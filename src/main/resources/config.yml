@@ -1,0 +1,24 @@
+# Sidebar Manager - global server-wide sidebar
+# Lines are displayed from top to bottom. An empty string creates a blank line.
+enabled: true
+refresh-ticks: 20
+title: "&6&l SERVER"
+lines:
+  - "&7&m----------------"
+  - "&fPlayer: &a%player%"
+  - "&fWorld: &a%world%"
+  - "&fOnline: &a%online%&7/&a%max_players%"
+  - ""
+  - "&fHealth: &c%health%&7/&c%max_health%"
+  - "&fFood: &e%food%"
+  - "&fLevel: &b%level%"
+  - "&fBalance: &a%vault_balance%"
+  - "&fPing: &a%ping%ms"
+  - "&7&m----------------"
+  - "&eplay.example.com"
+
+# Optional date/time patterns (Java DateTimeFormatter patterns).
+date-format: "MM/dd/yyyy"
+time-format: "hh:mm a"
+
+# Player preferences are stored in plugins/SidebarManagerPaper/players.yml.
