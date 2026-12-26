@@ -25,6 +25,7 @@ A lightweight, configurable scoreboard sidebar plugin for Paper 26.3, built with
 | `/sidebar toggle` | `sidebar.use` | Toggle your sidebar |
 | `/sidebar on` | `sidebar.use` | Show your sidebar |
 | `/sidebar off` | `sidebar.use` | Hide your sidebar |
+| `/sidebar editor` | `sidebar.admin` | Open the in-game GUI editor for the title and lines |
 | `/sidebar reload` | `sidebar.admin` | Reload configuration |
 | `/sidebar preview` | `sidebar.admin` | Refresh your current live sidebar |
 | `/sidebar info` | `sidebar.admin` | Show plugin and integration status |
