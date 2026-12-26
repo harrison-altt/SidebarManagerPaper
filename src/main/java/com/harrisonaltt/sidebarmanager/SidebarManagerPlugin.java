@@ -35,7 +35,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
-    private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
+    private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacySection();
     private static final Pattern HEX = Pattern.compile("&#([A-Fa-f0-9]{6})");
     private final Map<UUID, Scoreboard> boards = new HashMap<>();
     private File playersFile;
