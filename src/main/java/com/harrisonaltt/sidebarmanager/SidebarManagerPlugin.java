@@ -15,7 +15,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.player.AsyncChatEvent;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,7 +50,7 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Pattern HEX = Pattern.compile("&#([A-Fa-f0-9]{6})");
     private final Map<UUID, Scoreboard> boards = new HashMap<>();
-    private final Map<UUID, String> chatEdits = new HashMap<>();
+    private final Map<UUID, String> chatEdits = new ConcurrentHashMap<>();
     private File playersFile;
     private FileConfiguration playersConfig;
     private boolean placeholderApi;
@@ -155,16 +156,29 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
         Objective objective = board.getObjective("sidebar");
         if (objective == null) return;
         objective.displayName(color(getConfig().getString("title", "&6&l SERVER")));
-        for (Team team : board.getTeams()) team.unregister();
         List<String> lines = getConfig().getStringList("lines");
         int score = lines.size();
-        int index = 0;
-        for (String configured : lines) {
-            String entry = uniqueEntry(index++);
-            Team team = board.registerNewTeam("line" + index);
-            team.addEntry(entry);
-            team.prefix(color(limit(render(player, configured == null ? "" : configured), 64)));
+        for (int index = 0; index < lines.size(); index++) {
+            String teamName = "line" + (index + 1);
+            String entry = uniqueEntry(index);
+            Team team = board.getTeam(teamName);
+            if (team == null) team = board.registerNewTeam(teamName);
+            for (String oldEntry : new ArrayList<>(team.getEntries())) {
+                if (!oldEntry.equals(entry)) team.removeEntry(oldEntry);
+            }
+            if (!team.hasEntry(entry)) team.addEntry(entry);
+            team.prefix(color(limit(render(player, lines.get(index) == null ? "" : lines.get(index)), 64)));
             objective.getScore(entry).setScore(score--);
+        }
+        for (Team team : new ArrayList<>(board.getTeams())) {
+            if (!team.getName().startsWith("line")) continue;
+            try {
+                int lineNumber = Integer.parseInt(team.getName().substring(4));
+                if (lineNumber > lines.size()) {
+                    for (String entry : new ArrayList<>(team.getEntries())) board.resetScores(entry);
+                    team.unregister();
+                }
+            } catch (NumberFormatException ignored) { }
         }
     }
 
