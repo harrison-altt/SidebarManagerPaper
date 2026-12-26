@@ -1,0 +1,19 @@
+name: SidebarManagerPaper
+version: '${version}'
+main: com.harrisonaltt.sidebarmanager.SidebarManagerPlugin
+api-version: '26.3'
+author: harrison-altt
+description: Lightweight configurable scoreboard sidebar manager.
+softdepend: [Vault, PlaceholderAPI]
+commands:
+  sidebar:
+    description: Manage your sidebar.
+    usage: /sidebar <toggle|on|off|reload|preview|info|all|player>
+    aliases: [sb]
+permissions:
+  sidebar.use:
+    description: Allows players to toggle their own sidebar.
+    default: true
+  sidebar.admin:
+    description: Allows administration of all sidebars.
+    default: op
