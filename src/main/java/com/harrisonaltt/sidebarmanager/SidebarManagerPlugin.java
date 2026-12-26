@@ -2,8 +2,10 @@ package com.harrisonaltt.sidebarmanager;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -12,8 +14,14 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.AsyncChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scoreboard.DisplaySlot;
@@ -27,7 +35,9 @@ import java.lang.reflect.Method;
 import java.text.DecimalFormat;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -36,12 +46,19 @@ import java.util.regex.Pattern;
 
 public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacySection();
+    private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Pattern HEX = Pattern.compile("&#([A-Fa-f0-9]{6})");
     private final Map<UUID, Scoreboard> boards = new HashMap<>();
+    private final Map<UUID, String> chatEdits = new HashMap<>();
     private File playersFile;
     private FileConfiguration playersConfig;
     private boolean placeholderApi;
     private Object vaultEconomy;
+
+    private static final class EditorHolder implements InventoryHolder {
+        private Inventory inventory;
+        @Override public Inventory getInventory() { return inventory; }
+    }
 
     @Override
     public void onEnable() {
@@ -54,7 +71,6 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
         long interval = Math.max(1L, getConfig().getLong("refresh-ticks", 20L));
         Bukkit.getScheduler().runTaskTimer(this, this::refreshAll, interval, interval);
         for (Player player : Bukkit.getOnlinePlayers()) applySidebar(player);
-        getLogger().info("Sidebar Manager enabled.");
     }
 
     @Override
@@ -78,9 +94,7 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
         try { playersConfig.save(playersFile); } catch (IOException ex) { getLogger().severe("Could not save player preferences: " + ex.getMessage()); }
     }
 
-    private boolean isVisible(Player player) {
-        return playersConfig.getBoolean(player.getUniqueId().toString(), true);
-    }
+    private boolean isVisible(Player player) { return playersConfig.getBoolean(player.getUniqueId().toString(), true); }
 
     private void setVisible(Player player, boolean visible) {
         playersConfig.set(player.getUniqueId().toString(), visible);
@@ -96,32 +110,29 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
         try {
             Class<?> economyClass = Class.forName("net.milkbowl.vault.economy.Economy");
             RegisteredServiceProvider<?> registration = Bukkit.getServicesManager().getRegistration((Class) economyClass);
-            if (registration != null) vaultEconomy = registration.getProvider();
-        } catch (ReflectiveOperationException | LinkageError ignored) {
-            vaultEconomy = null;
-        }
+            vaultEconomy = registration == null ? null : registration.getProvider();
+        } catch (ReflectiveOperationException | LinkageError ignored) { vaultEconomy = null; }
     }
 
-    @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
+    @EventHandler public void onJoin(PlayerJoinEvent event) {
         Bukkit.getScheduler().runTask(this, () -> applySidebar(event.getPlayer()));
     }
-
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
+    @EventHandler public void onQuit(PlayerQuitEvent event) {
         boards.remove(event.getPlayer().getUniqueId());
+        chatEdits.remove(event.getPlayer().getUniqueId());
     }
 
     private void refreshAll() {
         if (!getConfig().getBoolean("enabled", true)) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                if (boards.containsKey(player.getUniqueId())) setVisible(player, false);
+                if (boards.containsKey(player.getUniqueId())) {
+                    boards.remove(player.getUniqueId());
+                    player.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
+                }
             }
             return;
         }
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (isVisible(player)) updateSidebar(player);
-        }
+        for (Player player : Bukkit.getOnlinePlayers()) if (isVisible(player)) updateSidebar(player);
     }
 
     private void applySidebar(Player player) {
@@ -140,22 +151,19 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
 
     private void updateSidebar(Player player) {
         Scoreboard board = boards.get(player.getUniqueId());
-        if (board == null) {
-            applySidebar(player);
-            return;
-        }
+        if (board == null) { applySidebar(player); return; }
         Objective objective = board.getObjective("sidebar");
         if (objective == null) return;
         objective.displayName(color(getConfig().getString("title", "&6&l SERVER")));
         for (Team team : board.getTeams()) team.unregister();
-        int score = getConfig().getStringList("lines").size();
+        List<String> lines = getConfig().getStringList("lines");
+        int score = lines.size();
         int index = 0;
-        for (String configured : getConfig().getStringList("lines")) {
-            String rendered = render(player, configured == null ? "" : configured);
+        for (String configured : lines) {
             String entry = uniqueEntry(index++);
             Team team = board.registerNewTeam("line" + index);
             team.addEntry(entry);
-            team.prefix(color(limit(rendered, 64)));
+            team.prefix(color(limit(render(player, configured == null ? "" : configured), 64)));
             objective.getScore(entry).setScore(score--);
         }
     }
@@ -166,8 +174,7 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
     }
 
     private String render(Player player, String input) {
-        String result = input
-                .replace("%player%", player.getName())
+        String result = input.replace("%player%", player.getName())
                 .replace("%world%", player.getWorld().getName())
                 .replace("%online%", String.valueOf(Bukkit.getOnlinePlayers().size()))
                 .replace("%max_players%", String.valueOf(Bukkit.getMaxPlayers()))
@@ -179,8 +186,7 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
                 .replace("%tps%", tps())
                 .replace("%date%", LocalDateTime.now().format(DateTimeFormatter.ofPattern(getConfig().getString("date-format", "MM/dd/yyyy"), Locale.US)))
                 .replace("%time%", LocalDateTime.now().format(DateTimeFormatter.ofPattern(getConfig().getString("time-format", "hh:mm a"), Locale.US)));
-        result = result.replace("%vault_balance%", vaultBalance(player, true));
-        result = result.replace("%vault_balance_raw%", vaultBalance(player, false));
+        result = result.replace("%vault_balance%", vaultBalance(player, true)).replace("%vault_balance_raw%", vaultBalance(player, false));
         if (placeholderApi) {
             try {
                 Class<?> api = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
@@ -195,58 +201,142 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
         if (vaultEconomy == null) return "";
         try {
             double balance = ((Number) vaultEconomy.getClass().getMethod("getBalance", OfflinePlayer.class).invoke(vaultEconomy, player)).doubleValue();
-            if (formatted) return String.valueOf(vaultEconomy.getClass().getMethod("format", double.class).invoke(vaultEconomy, balance));
-            return new DecimalFormat("0.00").format(balance);
-        } catch (ReflectiveOperationException | RuntimeException ex) {
-            return "";
-        }
+            return formatted ? String.valueOf(vaultEconomy.getClass().getMethod("format", double.class).invoke(vaultEconomy, balance)) : new DecimalFormat("0.00").format(balance);
+        } catch (ReflectiveOperationException | RuntimeException ex) { return ""; }
     }
 
     private String tps() {
-        try {
-            double value = Bukkit.getTPS()[0];
-            return new DecimalFormat("0.00").format(Math.min(20.0, value));
-        } catch (Throwable ignored) {
-            return "N/A";
-        }
+        try { return new DecimalFormat("0.00").format(Math.min(20.0, Bukkit.getTPS()[0])); }
+        catch (Throwable ignored) { return "N/A"; }
     }
-
-    private String format(double value) {
-        return new DecimalFormat("0.#").format(value);
-    }
-
-    private String limit(String value, int max) {
-        return value.length() <= max ? value : value.substring(0, max);
-    }
+    private String format(double value) { return new DecimalFormat("0.#").format(value); }
+    private String limit(String value, int max) { return value.length() <= max ? value : value.substring(0, max); }
 
     private Component color(String input) {
         String value = input == null ? "" : input;
         Matcher matcher = HEX.matcher(value);
-        StringBuffer out = new StringBuffer();
-        while (matcher.find()) matcher.appendReplacement(out, "<#" + matcher.group(1) + ">");
-        matcher.appendTail(out);
-        String legacy = ChatColor.translateAlternateColorCodes('&', out.toString().replaceAll("<#[A-Fa-f0-9]{6}>", ""));
-        // Rebuild hex codes as legacy RGB sequences for broad scoreboard compatibility.
-        Matcher hexMatcher = HEX.matcher(value);
         StringBuffer converted = new StringBuffer();
-        while (hexMatcher.find()) {
-            String hex = hexMatcher.group(1);
+        while (matcher.find()) {
+            String hex = matcher.group(1);
             StringBuilder codes = new StringBuilder("§x");
             for (char c : hex.toCharArray()) codes.append('§').append(c);
-            hexMatcher.appendReplacement(converted, Matcher.quoteReplacement(codes.toString()));
+            matcher.appendReplacement(converted, Matcher.quoteReplacement(codes.toString()));
         }
-        hexMatcher.appendTail(converted);
-        legacy = ChatColor.translateAlternateColorCodes('&', converted.toString());
-        return LEGACY.deserialize(legacy);
+        matcher.appendTail(converted);
+        return LEGACY.deserialize(ChatColor.translateAlternateColorCodes('&', converted.toString()));
+    }
+
+    private ItemStack menuItem(Material material, String name, List<String> lore) {
+        ItemStack item = new ItemStack(material);
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', name));
+        if (lore != null) meta.setLore(lore.stream().map(s -> ChatColor.translateAlternateColorCodes('&', s)).toList());
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private void openEditor(Player player) {
+        EditorHolder holder = new EditorHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, Component.text("Sidebar Editor"));
+        holder.inventory = inv;
+        inv.setItem(4, menuItem(Material.NAME_TAG, "&e&lEdit Sidebar Title", List.of("&7Current: " + getConfig().getString("title", ""), "&aClick, then type the new title in chat.")));
+        List<String> lines = getConfig().getStringList("lines");
+        for (int i = 0; i < Math.min(lines.size(), 28); i++) {
+            inv.setItem(10 + i, menuItem(Material.PAPER, "&fLine " + (i + 1), List.of("&7" + lines.get(i), "&aClick to edit this line in chat.")));
+        }
+        inv.setItem(45, menuItem(Material.LIME_DYE, "&a&lAdd Line", List.of("&7Adds a new line at the bottom.")));
+        inv.setItem(46, menuItem(Material.RED_DYE, "&c&lRemove Last Line", List.of("&7Removes the final configured line.")));
+        inv.setItem(49, menuItem(Material.BARRIER, "&cClose", List.of()));
+        inv.setItem(53, menuItem(Material.BOOK, "&bHelp", List.of("&7Click a paper to edit a line.", "&7Click the name tag to edit the title.", "&7Type your new text in chat.", "&7Use &f& &7for colors and &f&#RRGGBB &7for hex.")));
+        player.openInventory(inv);
+    }
+
+    private void prompt(Player player, String action) {
+        chatEdits.put(player.getUniqueId(), action);
+        player.closeInventory();
+        player.sendMessage(ChatColor.YELLOW + "Type the new value in chat. Type cancel to stop.");
+    }
+
+    @EventHandler
+    public void onEditorClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || !(event.getInventory().getHolder() instanceof EditorHolder)) return;
+        event.setCancelled(true);
+        if (event.getClickedInventory() == null || event.getClickedInventory() != event.getView().getTopInventory()) return;
+        int slot = event.getRawSlot();
+        if (slot == 4) { prompt(player, "title"); return; }
+        if (slot >= 10 && slot < 38) {
+            int line = slot - 10;
+            if (line < getConfig().getStringList("lines").size()) prompt(player, "line:" + line);
+            return;
+        }
+        if (slot == 45) { prompt(player, "add"); return; }
+        if (slot == 46) {
+            List<String> lines = new ArrayList<>(getConfig().getStringList("lines"));
+            if (!lines.isEmpty()) {
+                lines.remove(lines.size() - 1);
+                getConfig().set("lines", lines);
+                saveConfig();
+                refreshOnline();
+                player.sendMessage(ChatColor.GREEN + "Removed the last sidebar line.");
+                openEditor(player);
+            } else player.sendMessage(ChatColor.RED + "There are no lines to remove.");
+            return;
+        }
+        if (slot == 49) player.closeInventory();
+    }
+
+    @EventHandler
+    public void onChatEdit(AsyncChatEvent event) {
+        String action = chatEdits.remove(event.getPlayer().getUniqueId());
+        if (action == null) return;
+        event.setCancelled(true);
+        String value = PLAIN.serialize(event.message());
+        Player player = event.getPlayer();
+        Bukkit.getScheduler().runTask(this, () -> {
+            if (value.equalsIgnoreCase("cancel")) {
+                player.sendMessage(ChatColor.YELLOW + "Sidebar edit cancelled.");
+                openEditor(player);
+                return;
+            }
+            if (action.equals("title")) getConfig().set("title", value);
+            else if (action.equals("add")) {
+                List<String> lines = new ArrayList<>(getConfig().getStringList("lines"));
+                if (lines.size() >= 28) { player.sendMessage(ChatColor.RED + "The editor supports up to 28 lines."); openEditor(player); return; }
+                lines.add(value);
+                getConfig().set("lines", lines);
+            } else if (action.startsWith("line:")) {
+                int index = Integer.parseInt(action.substring(5));
+                List<String> lines = new ArrayList<>(getConfig().getStringList("lines"));
+                if (index >= 0 && index < lines.size()) lines.set(index, value);
+                getConfig().set("lines", lines);
+            }
+            saveConfig();
+            refreshOnline();
+            player.sendMessage(ChatColor.GREEN + "Sidebar updated and saved.");
+            openEditor(player);
+        });
+    }
+
+    private void refreshOnline() {
+        for (Player online : Bukkit.getOnlinePlayers()) if (isVisible(online)) {
+            if (!boards.containsKey(online.getUniqueId())) applySidebar(online);
+            else updateSidebar(online);
+        }
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 0) {
-            sender.sendMessage(ChatColor.GOLD + "Sidebar Manager: /sidebar <toggle|on|off|reload|preview|info|all|player>");
+            sender.sendMessage(ChatColor.GOLD + "Sidebar Manager: /sidebar <editor|toggle|on|off|reload|preview|info|all|player>");
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("editor") || sub.equals("edit")) {
+            if (!(sender instanceof Player player)) { sender.sendMessage("Use this command in-game."); return true; }
+            if (!player.hasPermission("sidebar.admin")) { player.sendMessage(ChatColor.RED + "No permission."); return true; }
+            openEditor(player);
+            return true;
+        }
         if (sub.equals("reload")) {
             if (!sender.hasPermission("sidebar.admin")) { sender.sendMessage(ChatColor.RED + "No permission."); return true; }
             reloadConfig();
@@ -267,10 +357,8 @@ public final class SidebarManagerPlugin extends JavaPlugin implements Listener {
         }
         if (!sender.hasPermission("sidebar.admin")) { sender.sendMessage(ChatColor.RED + "No permission."); return true; }
         if (sub.equals("preview")) {
-            if (sender instanceof Player player) {
-                player.sendMessage(ChatColor.GOLD + "Sidebar preview uses your current live placeholders.");
-                updateSidebar(player);
-            } else sender.sendMessage("Preview is available in-game.");
+            if (sender instanceof Player player) { player.sendMessage(ChatColor.GOLD + "Refreshing your live sidebar."); updateSidebar(player); }
+            else sender.sendMessage("Preview is available in-game.");
             return true;
         }
         if (sub.equals("info")) {
